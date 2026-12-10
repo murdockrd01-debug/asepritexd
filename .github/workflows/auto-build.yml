@@ -41,7 +41,29 @@ jobs:
           cd build
           cmake "${{ github.workspace }}/src/aseprite" -G Ninja -DCMAKE_BUILD_TYPE=MinSizeRel -DLAF_BACKEND=skia -DSKIA_DIR="${{ github.workspace }}/src/skia" -DSKIA_LIBRARY_DIR="${{ github.workspace }}/src/skia/out/Release-x64" -DSKIA_LIBRARY="${{ github.workspace }}/src/skia/out/Release-x64/skia.lib"
           cmake --build . --config MinSizeRel --target aseprite
-          if (Test-Path "C:/Windows/System32/libcrypto-1_1-x64.dll") { copy "C:/Windows/System32/libcrypto-1_1-x64.dll" ./bin }
+
+      - name: Copy required OpenSSL DLLs
+        run: |
+          cd build/bin
+          dumpbin /dependents aseprite.exe
+          $needed = dumpbin /dependents aseprite.exe | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(libcrypto|libssl).*\.dll$' }
+          $dirs = @("C:/Program Files/OpenSSL/bin", "C:/Program Files/OpenSSL-Win64/bin", "C:/Program Files/OpenSSL", "C:/Program Files/OpenSSL-Win64", "C:/Windows/System32")
+          foreach ($dll in $needed) {
+            $found = $null
+            foreach ($d in $dirs) { if (Test-Path "$d/$dll") { $found = "$d/$dll"; break } }
+            if (-not $found) { $found = (Get-ChildItem -Path "C:/Program Files", "C:/Strawberry" -Filter $dll -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+            if (-not $found) { Write-Error "No se encontro $dll"; exit 1 }
+            Write-Host "Copiando $found"
+            Copy-Item $found .
+          }
+          # libcrypto suele necesitar libssl junto a ella; copiar la pareja si existe
+          foreach ($dll in $needed) {
+            $pair = $dll -replace '^libcrypto', 'libssl'
+            if ($pair -ne $dll -and -not (Test-Path $pair)) {
+              foreach ($d in $dirs) { if (Test-Path "$d/$pair") { Copy-Item "$d/$pair" .; break } }
+            }
+          }
+          Get-ChildItem *.dll
 
       - name: Get version
         id: get_version
@@ -53,6 +75,13 @@ jobs:
         run: |
           cd build/bin
           7z a ../../Aseprite-Windows-x64-${{ steps.get_version.outputs.version }}.zip *
+
+      - name: Remove previous release with the same version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete "${{ steps.get_version.outputs.version }}" --cleanup-tag -y -R "${{ github.repository }}"
+          exit 0
 
       - name: GH Release
         uses: softprops/action-gh-release@v2
